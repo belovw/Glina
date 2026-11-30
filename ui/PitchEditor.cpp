@@ -441,6 +441,11 @@ public:
         }
 
         drawRuler(g);
+        if (ed.lengthLocked_) { // a small label while the length lock is on
+            g.setColour(col::lift);
+            g.setFont(12.f);
+            g.drawText(T("Длина заблокирована (С)"), getLocalBounds().removeFromTop(kRulerH + 2).removeFromRight(260).reduced(6, 0), juce::Justification::centredRight, false);
+        }
 
         if (ed.host_ == nullptr || A == nullptr || d == nullptr) {
             g.setColour(col::dim);
@@ -669,7 +674,7 @@ public:
         if (ed.eff_ == nullptr || i < 1 || !notesInOneItem(*ed.eff_, i - 1)) return PausePart::None;
         const auto r = consRect(i);
         if (!r.contains(p)) return PausePart::None;
-        if (r.getWidth() >= 16.f) {
+        if (r.getWidth() >= 16.f && !ed.lengthLocked_) {
             if (p.x <= r.getX() + 5.f) return PausePart::Left;
             if (p.x >= r.getRight() - 5.f) return PausePart::Right;
         }
@@ -699,15 +704,18 @@ public:
             if (kind == 1 && breathDeleted) continue;
             const FrameKind want = kind == 0 ? FrameKind::Sibilant : FrameKind::Breath;
             std::vector<juce::Point<float>> top, bottom;
+            // Every sampled frame gives a point: a frame of the other kind has zero height. Points
+            // only where this kind is would join across the gaps and draw a jaw-shaped outline.
+            bool any = false;
             for (int f = from; f < to; f += stride) {
                 const FrameKind kd = A.frames[(size_t)f].kind;
-                if (kd != want) continue;
                 const float x = xOf(ed.outSec(f * hopSec));
-                const float a = half * levelOf(A, f, 0.0);
+                const float a = kd == want ? half * levelOf(A, f, 0.0) : 0.f;
+                any = any || kd == want;
                 top.push_back({x, yc - a});
                 bottom.push_back({x, yc + a});
             }
-            if (top.size() < 2) continue;
+            if (!any || top.size() < 2) continue;
             juce::Path p;
             p.startNewSubPath(top.front());
             for (size_t k = 1; k < top.size(); ++k) p.lineTo(top[k]);
@@ -833,12 +841,18 @@ public:
         auto draw = [&](auto valueAt, juce::Colour colr, float w, bool wantMuted) {
             juce::Path p;
             bool pen = false;
+            double lastOut = -1e9; // output time of the last point drawn (for hard cuts, below)
             for (int k = k0; k < k1; ++k) {
                 // A gap opened between notes is silent: the line breaks there.
                 if (k > 0 && ed.timeMap_.silenceBetween((k - 1) * (double)A.hop, k * (double)A.hop)) pen = false;
                 const double m = valueAt(k);
                 if (m <= 0 || muted[(size_t)k] == 2 || (muted[(size_t)k] == 1) != wantMuted) { pen = false; continue; }
-                const juce::Point<float> pt(xOf(ed.outSec(k * hopSec)), yOf(m));
+                const double out = ed.outSec(k * hopSec);
+                // A hard cut (a note overlaid on the next ones, the map jumps back or forward): the
+                // line is not drawn across it, it starts again where the cut ends.
+                if (pen && (out < lastOut || out - lastOut > 4 * hopSec)) pen = false;
+                lastOut = out;
+                const juce::Point<float> pt(xOf(out), yOf(m));
                 if (!pen) p.startNewSubPath(pt); else p.lineTo(pt);
                 pen = true;
             }
@@ -1357,7 +1371,7 @@ public:
         start.clear();
         for (int k : ed.selection_) start[k] = ed.doc()->edits.notes[(size_t)k];
         start[i] = ed.doc()->edits.notes[(size_t)i];
-        const Zone z = zoneOf(i, e.position);
+        const Zone z = ed.lengthLocked_ ? Zone::Body : zoneOf(i, e.position);
         tiltRight = z == Zone::CornerR;
         gesture = z == Zone::Left ? G::StretchL : z == Zone::Right ? G::StretchR
                 : (z == Zone::CornerL || z == Zone::CornerR) ? G::PendingCorner : G::Pending;
@@ -3595,6 +3609,12 @@ void PitchEditor::switchTrack(const juce::String& id)
                juce::String(h->toProjectSec(self->scroll_), 3) + T(" с проекта"));
         self->roll_->repaint();
     });
+}
+
+void PitchEditor::toggleLengthLock()
+{
+    lengthLocked_ = !lengthLocked_;
+    refresh();
 }
 
 void PitchEditor::toggleConsonant()

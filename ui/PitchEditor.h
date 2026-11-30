@@ -101,6 +101,7 @@ private:
     // selected (everything: the notes' own settings are dropped).
     void writeVibrato(Document& d, const AutoVibrato& v) const;
     void toggleConsonant();
+    void toggleLengthLock();
     // Switch the separation between note `i` and `i + 1` between soft (linked) and hard.
     void toggleSeparationAt(int i);
     // Move the cut at `note`'s start (or end) to the audio now heard at `outSecond` (see moveCut).
@@ -238,6 +239,8 @@ private:
     int trackPoll_ = 0;
     juce::String lastWarning_; // host warning last shown in the status line
     bool pencil_ = false;
+    // Length lock (key С): the notes' edges and the pauses' edges do not change the length of a note.
+    bool lengthLocked_ = false;
     juce::TextButton pencilBtn_, gridBtn_;
     juce::TextButton renderBtn_; // plug-in: render kept in the project folder
     juce::TextButton trackRenderBtn_; // plug-in: render every item of the track again
