@@ -341,7 +341,8 @@ public:
         const float edge = std::min(7.f, r.getWidth() * 0.25f);
         const bool cons = ed.doc() != nullptr && (size_t)i < ed.doc()->edits.notes.size() &&
                           ed.doc()->edits.notes[(size_t)i].consonant;
-        const bool top = !cons && p.y < r.getY() + r.getHeight() * 0.33f;
+        if (cons) return Zone::Body; // a consonant keeps its length: no edge to pull
+        const bool top = p.y < r.getY() + r.getHeight() * 0.33f;
         if (p.x < r.getX() + edge) return top ? Zone::CornerL : Zone::Left;
         if (p.x > r.getRight() - edge) return top ? Zone::CornerR : Zone::Right;
         return Zone::Body;
@@ -441,11 +442,6 @@ public:
         }
 
         drawRuler(g);
-        if (ed.lengthLocked_) { // a small label while the length lock is on
-            g.setColour(col::lift);
-            g.setFont(12.f);
-            g.drawText(T("Длина заблокирована (С)"), getLocalBounds().removeFromTop(kRulerH + 2).removeFromRight(260).reduced(6, 0), juce::Justification::centredRight, false);
-        }
 
         if (ed.host_ == nullptr || A == nullptr || d == nullptr) {
             g.setColour(col::dim);
@@ -674,7 +670,7 @@ public:
         if (ed.eff_ == nullptr || i < 1 || !notesInOneItem(*ed.eff_, i - 1)) return PausePart::None;
         const auto r = consRect(i);
         if (!r.contains(p)) return PausePart::None;
-        if (r.getWidth() >= 16.f && !ed.lengthLocked_) {
+        if (r.getWidth() >= 16.f) {
             if (p.x <= r.getX() + 5.f) return PausePart::Left;
             if (p.x >= r.getRight() - 5.f) return PausePart::Right;
         }
@@ -1371,7 +1367,7 @@ public:
         start.clear();
         for (int k : ed.selection_) start[k] = ed.doc()->edits.notes[(size_t)k];
         start[i] = ed.doc()->edits.notes[(size_t)i];
-        const Zone z = ed.lengthLocked_ ? Zone::Body : zoneOf(i, e.position);
+        const Zone z = zoneOf(i, e.position);
         tiltRight = z == Zone::CornerR;
         gesture = z == Zone::Left ? G::StretchL : z == Zone::Right ? G::StretchR
                 : (z == Zone::CornerL || z == Zone::CornerR) ? G::PendingCorner : G::Pending;
@@ -3609,12 +3605,6 @@ void PitchEditor::switchTrack(const juce::String& id)
                juce::String(h->toProjectSec(self->scroll_), 3) + T(" с проекта"));
         self->roll_->repaint();
     });
-}
-
-void PitchEditor::toggleLengthLock()
-{
-    lengthLocked_ = !lengthLocked_;
-    refresh();
 }
 
 void PitchEditor::toggleConsonant()
