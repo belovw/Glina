@@ -11,12 +11,14 @@ namespace glina {
 // analysis, synthesis, harmonies or mixing change the rendered audio of an existing
 // project: the plug-in keeps renders next to the DAW project and marks those made by
 // another version (they stay as they are until the user re-renders or edits the clip).
-inline constexpr int kRenderVersion = 7; // 2: gaps opened between notes are silent; 3: overlaps;
+inline constexpr int kRenderVersion = 8; // 2: gaps opened between notes are silent; 3: overlaps;
                                          // 4: consonants copied whole after time edits, overlays without a seam;
                                          // 5: silence only inside a pause of kWordGapSec, never inside a word;
                                          // 6: the vowel holds on only inside a phrase; across a hard separation the
                                          //    silence goes into the quietest place of the pause;
                                          // 7: consonants belong to their notes (attachConsonants), kept at speed
+                                         // 8: a note reaching into the pause before the next shortens the pause
+                                         //    (a cut where it is quietest); an overlay only past that
 
 // Monotonic piecewise-linear mapping between input and output sample time.
 // Built from note timing edits; identity when nothing was moved/stretched.
@@ -27,10 +29,10 @@ inline constexpr int kRenderVersion = 7; // 2: gaps opened between notes are sil
 // recording the whole gap is silence. After the last note the tail keeps its length and
 // silence fills the clip to its end. Over a silence the input time stands still.
 //
-// A note that reaches over the next one (an overlap, past a hard separation) does not push
-// it: the next note keeps its place, with the pause (consonant, breath) before it, and the
-// part of the earlier note that lies over it is an overlay, played on top. In the main map
-// that part is squeezed to nothing; inToOut gives its overlay position.
+// A note that reaches into the pause before the next one shortens the pause (see kShortestPauseSec):
+// the next note keeps its place. One that reaches further (an overlap, past a hard separation)
+// does not push it either: the part of the earlier note past that point is an overlay, played
+// on top. In the main map that part is squeezed to nothing; inToOut gives its overlay position.
 class TimeMap {
 public:
     // The end of a note played over what follows it: input [in.front(), in.back()] to output.
@@ -82,6 +84,12 @@ inline constexpr double kMinSilenceSec = 0.010;
 // A pause with sound all through (a consonant, a glide) stretches at most this much when the notes
 // around it move apart; the note before it holds on for the rest.
 inline constexpr double kMaxPauseStretch = 1.5;
+// A note that reaches into the pause before the next note shortens the pause, down to this length;
+// past that it overlaps the next note. A part of the pause is cut out where it is quietest,
+// kPauseEdgeSec at each edge kept (the burst of a consonant, its glide into the vowel); the rest
+// plays at its own speed.
+inline constexpr double kShortestPauseSec = 0.010;
+inline constexpr double kPauseEdgeSec = 0.015;
 // Fade into and out of a silence (seconds), in the audio on either side.
 inline constexpr double kSilenceFadeSec = 0.005;
 

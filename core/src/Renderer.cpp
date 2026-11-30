@@ -88,20 +88,23 @@ TimeMap TimeMap::build(const Analysis& a, const EditSet& e)
     m.noteOut_.reserve(a.notes.size());
     // A deleted note gives way on both sides: it ends no later than where the next live note
     // (with the pause, its consonant or breath, before it) is placed, so it holds no one back.
-    // A live note that reaches past that point (of any later live note) overlaps it: the part
-    // past it, with its pause if it comes to that, is an overlay (liveCap).
+    // A live note that reaches into the pause before the next live note shortens the pause (down
+    // to kShortestPauseSec); one that reaches further overlaps that note: the part past that point
+    // is an overlay (liveCap).
     std::vector<double> cap(a.notes.size(), std::numeric_limits<double>::infinity());
     std::vector<double> liveCap(a.notes.size(), std::numeric_limits<double>::infinity());
     {
-        double next = std::numeric_limits<double>::infinity();
+        double next = std::numeric_limits<double>::infinity(), nextLive = next;
         for (size_t i = a.notes.size(); i-- > 0;) {
             const NoteEdit& ed = i < e.notes.size() ? e.notes[i] : kNoEdit;
             if (ed.deleted) { cap[i] = next; continue; }
-            liveCap[i] = next;
+            liveCap[i] = nextLive;
             const double startIn = a.notes[i].startSec * sr;
             const double prevEnd = i > 0 ? a.notes[i - 1].endSec * sr : startIn;
+            const double startOut = startIn + ed.timeOffsetSec * sr, pause = std::max(0.0, startIn - prevEnd);
             // The earliest of the later notes: one pulled back past several notes caps them all.
-            next = std::min(next, startIn + ed.timeOffsetSec * sr - std::max(0.0, startIn - prevEnd));
+            next = std::min(next, startOut - pause);
+            nextLive = std::min(nextLive, startOut - std::min(pause, kShortestPauseSec * sr));
         }
     }
     double lastIn = 0, lastOut = 0;
@@ -146,10 +149,11 @@ TimeMap TimeMap::build(const Analysis& a, const EditSet& e)
         // neighbour that would overlap pushes it later instead. A deleted note (silent)
         // and the pause next to it give way instead: a neighbour stretched over them
         // squeezes them and does not push the notes after them.
-        const double squeeze = ed.deleted || lastDeleted ? 1e-3 : 0.1;
+        // A live pause is shortened down to kShortestPauseSec (cut, see below), no further.
+        const double shortest = ed.deleted || lastDeleted ? 1e-3 * (ai - lastIn) : std::min(ai - lastIn, kShortestPauseSec * sr);
         double ao = ai + ed.timeOffsetSec * sr;
-        ao = std::max(ao, lastOut + squeeze * (ai - lastIn));
-        if (ed.deleted) ao = std::max(lastOut + squeeze * (ai - lastIn), std::min(ao, cap[i]));
+        ao = std::max(ao, lastOut + shortest);
+        if (ed.deleted) ao = std::max(lastOut + shortest, std::min(ao, cap[i]));
         // Further from the audio before it than in the recording. Silence goes where the
         // recording is silent: into the middle of a silent run of kWordGapSec in the pause, so
         // the last note's release and this note's consonant keep their sound and length. Inside
@@ -201,6 +205,42 @@ TimeMap TimeMap::build(const Analysis& a, const EditSet& e)
             bo = std::max(std::min(startIn + ed.timeOffsetSec * sr + (a.notes[i].endSec * sr - startIn) * std::max(0.05, stretch),
                                    cap[i]),
                           ao + 1e-3 * (bi - ai));
+        // A shortened pause (the note before it reaches into it, or this note was pulled towards
+        // it): a part of it is cut out, the rest keeps its speed. Noise squeezed grain by grain
+        // comes out dull (grains from different places add up out of phase); a cut is one splice.
+        // The cut takes the quietest stretch (silence first, then the weakest sound), never the
+        // edges: the transitions out of the last note and into this one (the burst of a consonant,
+        // its glide into the vowel).
+        if (i > 0 && !ed.deleted && !lastDeleted && seg.empty()) {
+            const double pin = ai - lastIn, pout = ao - lastOut, cut = pin - pout;
+            const double edge = std::min(kPauseEdgeSec * sr, 0.3 * pout);
+            if (cut >= 1 && pout > 2 * edge && !a.frames.empty()) {
+                const double hop = (double)a.hop;
+                const int nf = (int)a.frames.size();
+                // The sound's energy from input sample x0 to x1 (frame by frame, parts of frames pro rata).
+                auto energy = [&](double x0, double x1) {
+                    double sum = 0;
+                    for (int f = std::max(0, (int)std::floor(x0 / hop)); f < nf && f * hop < x1; ++f) {
+                        const double w = std::min(x1, (f + 1) * hop) - std::max(x0, f * hop);
+                        if (w > 0) sum += w * std::pow(10.0, a.frames[(size_t)f].rmsDb / 10.0);
+                    }
+                    return sum;
+                };
+                const double lo = lastIn + edge, hi = std::max(lo, ai - edge - cut), mid = 0.5 * (lo + hi);
+                double c0 = mid, best = std::numeric_limits<double>::infinity();
+                const double step = std::max(1.0, 0.5 * hop);
+                for (double c = lo; c <= hi + 0.5 * step; c += step) {
+                    const double x = std::min(c, hi), en = energy(x, x + cut);
+                    if (en < best * 0.98 || (en <= best * 1.02 && std::abs(x - mid) < std::abs(c0 - mid))) {
+                        best = std::min(best, en);
+                        c0 = x;
+                    }
+                }
+                const double at = lastOut + (c0 - lastIn);
+                seg.emplace_back(c0, at);
+                seg.emplace_back(c0 + cut, at);
+            }
+        }
         const size_t noteSeg = seg.size(); // (ai, ao) in seg
         seg.emplace_back(ai, ao);
         // Only the steady middle of a note is stretched: the attack and the

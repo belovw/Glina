@@ -2344,6 +2344,12 @@ static void testConsonantsKept()
         {"a note 40 ms earlier", [](EditSet& e) { e.notes[6].timeOffsetSec = -0.04; }},
         {"a note stretched into its pause", [](EditSet& e) { e.notes[5].stretch = 1.15; }},
         {"a phrase 80 ms later", [](EditSet& e) { for (int i = 3; i <= 5; ++i) e.notes[(size_t)i].timeOffsetSec = 0.08; }},
+        // The pause after note 5 shortened by dragging its left edge (the note's end) most of the way.
+        {"a pause shortened from its left", [&an](EditSet& e) {
+             const auto t = noteTimes(an, e);
+             stretchPause(e, an, 5, false, 0.8 * (t[6].outStart - t[5].outEnd));
+         }},
+        {"a pause shortened all the way", [&an](EditSet& e) { stretchPause(e, an, 5, false, 5.0); }},
     };
     for (const auto& c : cases) {
         EditSet e;
@@ -2358,15 +2364,28 @@ static void testConsonantsKept()
             for (int f = an.notes[(size_t)i - 1].endFrame; f < an.notes[(size_t)i].startFrame; ++f)
                 if (an.frames[(size_t)f].kind == FrameKind::Sibilant) { if (f0 < 0) f0 = f; f1 = f + 1; }
             if (f0 < 0) continue;
-            // The level of the highs over the consonant, where the map puts it (it may be stretched).
-            const double a0 = f0 * (double)an.hop, a1 = f1 * (double)an.hop;
-            const double o0 = m.mainInToOut(a0), o1 = m.mainInToOut(a1);
-            const double pin = energy(hin, a0, a1) / (a1 - a0), pout = energy(hout, o0, o1) / std::max(1.0, o1 - o0);
-            worst = std::min(worst, pout / pin);
-            best = std::max(best, pout / pin);
+            // The level of the highs over the consonant where it plays at its own speed (a shortened
+            // pause cuts a part out, a longer one may open a silence in it): frame by frame, where
+            // the map moves it whole, the frames next to a cut (its splice) left out.
+            const double hop = an.hop;
+            double ein = 0, eout = 0, len = 0;
+            for (int f = f0; f < f1; ++f) {
+                const double x0 = f * hop, o0 = m.mainInToOut(x0), o1 = m.mainInToOut(x0 + hop);
+                if (std::abs(o1 - o0 - hop) > 0.5 || std::abs(o0 - m.mainInToOut(x0 - hop) - hop) > 0.5 ||
+                    std::abs(m.mainInToOut(x0 + 2 * hop) - o1 - hop) > 0.5)
+                    continue;
+                ein += energy(hin, x0, x0 + hop);
+                eout += energy(hout, o0, o1);
+                len += hop;
+            }
+            if (len < 2 * hop) continue;
+            worst = std::min(worst, eout / ein);
+            best = std::max(best, eout / ein);
         }
-        std::printf("  %-34s consonants keep %.0f..%.0f %% of their highs\n", c.name, worst * 100, best * 100);
+        std::printf("  %-34s consonants keep %.0f..%.0f %% of their highs, overlays %zu\n", c.name, worst * 100, best * 100,
+                    m.overlays().size());
         CHECK(worst > 0.85 && best < 1.25, "%s: a consonant kept %.0f..%.0f %% of its highs", c.name, worst * 100, best * 100);
+        CHECK(m.overlays().empty(), "%s: %zu overlays (a shortened pause is cut, nothing lies over it)", c.name, m.overlays().size());
     }
 }
 
