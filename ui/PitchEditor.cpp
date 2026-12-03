@@ -2138,7 +2138,13 @@ public:
         juce::ToggleButton on;
         juce::ComboBox interval;
         EditSlider formant, gain, pan, delay, detune;
-        juce::TextButton all, sel, remove;
+        juce::TextButton all, addNotes, delNotes, sel, remove, more;
+        // The controls that move into the voice window (opened by "...") while it is open.
+        std::vector<juce::Component*> movable()
+        {
+            return {&interval, &formant.label, &formant.slider, &gain.label, &gain.slider, &pan.label, &pan.slider,
+                    &delay.label, &delay.slider, &detune.label, &detune.slider, &all, &addNotes, &delNotes, &sel};
+        }
     };
     // The lead (original) row: on/off, level and pan only; no interval or humanising.
     struct LeadRow {
@@ -2238,6 +2244,7 @@ public:
 
     void buildRows(int count)
     {
+        closeVoiceWindow(); // it owns the rows' controls for a moment: give them back first
         rows.clear();
         for (int j = 0; j < count; ++j) {
             auto row = std::make_unique<Row>();
@@ -2281,6 +2288,28 @@ public:
             button(r.all, "Все ноты", [this, j] {
                 ed.edit([j](Document& d) { if (j < (int)d.voices.size()) d.voices[(size_t)j].noteMask.clear(); });
             });
+            button(r.addNotes, "Добавить ноты", [this, j] {
+                if (ed.eff_ == nullptr || ed.selection_.empty()) return;
+                const size_t n = ed.eff_->notes.size();
+                ed.edit([this, j, n](Document& d) {
+                    if (j >= (int)d.voices.size()) return;
+                    auto& m = d.voices[(size_t)j].noteMask;
+                    if (m.empty()) return; // every note already sings
+                    m.resize(n, 0);
+                    for (int k : ed.selection_) if (k < (int)n) m[(size_t)k] = 1;
+                });
+            });
+            button(r.delNotes, "Удалить выделенные ноты", [this, j] {
+                if (ed.eff_ == nullptr || ed.selection_.empty()) return;
+                const size_t n = ed.eff_->notes.size();
+                ed.edit([this, j, n](Document& d) {
+                    if (j >= (int)d.voices.size()) return;
+                    auto& m = d.voices[(size_t)j].noteMask;
+                    if (m.empty()) return; // no set of its own yet ("Все ноты"): nothing to take out
+                    m.resize(n, 0);
+                    for (int k : ed.selection_) if (k < (int)n) m[(size_t)k] = 0;
+                });
+            });
             button(r.sel, "Только выдел.", [this, j] {
                 if (ed.eff_ == nullptr || ed.selection_.empty()) return;
                 const size_t n = ed.eff_->notes.size();
@@ -2291,6 +2320,7 @@ public:
                     for (int k : ed.selection_) if (k < (int)n) m[(size_t)k] = 1;
                 });
             });
+            button(r.more, "...", [this, j] { openVoiceWindow(j); });
             button(r.remove, "✕", [this, j] {
                 // Deferred: removing the voice destroys this very button.
                 juce::Component::SafePointer<Harmonies> safe(this);
@@ -2376,10 +2406,15 @@ public:
                 s->slider.setBounds(line.removeFromLeft(sw + 50));
             }
         }
-        for (auto& rp : rows) {
-            Row& row = *rp;
+        for (int j = 0; j < (int)rows.size(); ++j) {
+            Row& row = *rows[(size_t)j];
             auto line = r.removeFromTop(kRow).reduced(0, 3);
             row.on.setBounds(line.removeFromLeft(44));
+            if (j == windowRow_) { // the controls are in the voice window: only the end of the row here
+                row.more.setBounds(line.removeFromRight(30));
+                row.remove.setBounds(line.removeFromRight(30));
+                continue;
+            }
             row.interval.setBounds(line.removeFromLeft(140));
             line.removeFromLeft(6);
             const int sw = juce::jlimit(70, 150, (line.getWidth() - 260) / 5 - 50);
@@ -2388,10 +2423,90 @@ public:
                 s->slider.setBounds(line.removeFromLeft(sw + 50));
             }
             line.removeFromLeft(6);
+            row.more.setBounds(line.removeFromRight(30));
             row.remove.setBounds(line.removeFromRight(30));
             row.sel.setBounds(line.removeFromRight(104).reduced(2, 0));
+            row.delNotes.setBounds(line.removeFromRight(150).reduced(2, 0));
+            row.addNotes.setBounds(line.removeFromRight(110).reduced(2, 0));
             row.all.setBounds(line.removeFromRight(80).reduced(2, 0));
         }
+    }
+
+    // The whole voice, for a narrow screen where the row cannot show every control: "..." opens it.
+    // While it is open the controls belong to it; they go back to the row when it closes.
+    class VoiceContent final : public juce::Component {
+    public:
+        VoiceContent(Harmonies& h, Row& r) : harm(h), row(r), items(r.movable())
+        {
+            for (auto* c : items) addAndMakeVisible(c);
+            setSize(560, 240);
+        }
+        ~VoiceContent() override
+        {
+            for (auto* c : items) {
+                removeChildComponent(c);
+                harm.addAndMakeVisible(c);
+            }
+        }
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced(10);
+            auto line = r.removeFromTop(28);
+            row.interval.setBounds(line.removeFromLeft(170));
+            line.removeFromLeft(8);
+            for (auto [b, w] : {std::pair{&row.all, 90}, {&row.addNotes, 120}, {&row.delNotes, 170}, {&row.sel, 120}}) {
+                b->setBounds(line.removeFromLeft(w).reduced(2, 2));
+            }
+            r.removeFromTop(8);
+            for (auto* s : {&row.formant, &row.gain, &row.pan, &row.delay, &row.detune}) {
+                auto l = r.removeFromTop(28);
+                s->label.setBounds(l.removeFromLeft(90));
+                s->slider.setBounds(l.reduced(0, 3));
+            }
+        }
+    private:
+        Harmonies& harm;
+        Row& row;
+        std::vector<juce::Component*> items;
+    };
+
+    class VoiceWindow final : public juce::DocumentWindow {
+    public:
+        VoiceWindow(Harmonies& h, Row& r, int j)
+            : juce::DocumentWindow(juce::String(T("Гармония, голос ")) + juce::String(j + 1), col::panel, DocumentWindow::closeButton),
+              harm(h)
+        {
+            auto* content = new VoiceContent(h, r);
+            setContentOwned(content, true);
+            setResizable(false, false);
+            centreWithSize(content->getWidth(), content->getHeight() + 36);
+            setVisible(true);
+        }
+        void closeButtonPressed() override
+        {
+            // Deferred: deleting the window from its own callback would be a use after free.
+            juce::Component::SafePointer<Harmonies> safe(&harm);
+            juce::MessageManager::callAsync([safe] { if (safe != nullptr) safe->closeVoiceWindow(true); });
+        }
+    private:
+        Harmonies& harm;
+    };
+
+    void openVoiceWindow(int j)
+    {
+        if (j < 0 || j >= (int)rows.size()) return;
+        closeVoiceWindow(false);
+        windowRow_ = j;
+        voiceWindow_ = std::make_unique<VoiceWindow>(*this, *rows[(size_t)j], j);
+        resized();
+    }
+
+    void closeVoiceWindow(bool relayout = false)
+    {
+        if (voiceWindow_ == nullptr) return;
+        windowRow_ = -1;
+        voiceWindow_.reset(); // the content gives the controls back to this component
+        if (relayout) resized();
     }
 
     PitchEditor& ed;
@@ -2399,6 +2514,8 @@ public:
     juce::TextButton add;
     LeadRow lead;
     std::vector<std::unique_ptr<Row>> rows;
+    int windowRow_ = -1;
+    std::unique_ptr<VoiceWindow> voiceWindow_; // declared last: destroyed first, while the rows still exist
 };
 
 // =====================================================================================
