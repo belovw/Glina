@@ -45,6 +45,8 @@ void conform(Document& d, const Analysis& eff)
     d.edits.notes.resize(n);
     for (auto& v : d.voices)
         if (!v.noteMask.empty()) v.noteMask.resize(n, 0);
+    for (auto& v : d.voices)
+        if (!v.noteDegrees.empty()) v.noteDegrees.resize(n, kVoiceDegrees);
 }
 
 bool splitNote(Document& d, const Analysis& eff, int i, int frame)
@@ -78,6 +80,9 @@ bool splitNote(Document& d, const Analysis& eff, int i, int frame)
     d.edits.notes.insert(d.edits.notes.begin() + i + 1, copy);
     for (auto& v : d.voices)
         if (!v.noteMask.empty()) v.noteMask.insert(v.noteMask.begin() + i + 1, v.noteMask[(size_t)i]);
+    for (auto& v : d.voices)
+        if (!v.noteDegrees.empty() && i < (int)v.noteDegrees.size())
+            v.noteDegrees.insert(v.noteDegrees.begin() + i + 1, v.noteDegrees[(size_t)i]);
     return true;
 }
 
@@ -122,6 +127,12 @@ bool rereadNotes(Document& d, const Analysis& eff, const std::vector<NoteSpan>& 
         m.resize(m.size() + fresh.size(), 1);
         m.insert(m.end(), v.noteMask.begin() + last + 1, v.noteMask.end());
         v.noteMask = std::move(m);
+        if (!v.noteDegrees.empty()) {
+            std::vector<int> g(v.noteDegrees.begin(), v.noteDegrees.begin() + first);
+            g.resize(g.size() + fresh.size(), kVoiceDegrees);
+            g.insert(g.end(), v.noteDegrees.begin() + last + 1, v.noteDegrees.end());
+            v.noteDegrees = std::move(g);
+        }
     }
     // The new notes in the stretch's place: its shift and stretch carried over (none if it had none).
     const double hopSec = (double)eff.hop / eff.sampleRate;
@@ -292,6 +303,8 @@ bool moveCut(Document& d, const Analysis& eff, int note, bool startEdge, double 
                 d.edits.notes.erase(d.edits.notes.begin() + k);
                 for (auto& v : d.voices)
                     if (!v.noteMask.empty() && k < (int)v.noteMask.size()) v.noteMask.erase(v.noteMask.begin() + k);
+                for (auto& v : d.voices)
+                    if (!v.noteDegrees.empty() && k < (int)v.noteDegrees.size()) v.noteDegrees.erase(v.noteDegrees.begin() + k);
             }
             return true;
         }
@@ -376,6 +389,11 @@ bool joinNotes(Document& d, const Analysis& eff, int i)
             v.noteMask[(size_t)i] = (uint8_t)(v.noteMask[(size_t)i] | v.noteMask[(size_t)i + 1]);
             v.noteMask.erase(v.noteMask.begin() + i + 1);
         }
+    for (auto& v : d.voices)
+        if (!v.noteDegrees.empty() && i + 1 < (int)v.noteDegrees.size()) {
+            if (v.noteDegrees[(size_t)i] == kVoiceDegrees) v.noteDegrees[(size_t)i] = v.noteDegrees[(size_t)i + 1];
+            v.noteDegrees.erase(v.noteDegrees.begin() + i + 1);
+        }
     return true;
 }
 
@@ -435,6 +453,14 @@ std::string serialize(const Document& d)
           << v.vibratoAmount << ' ' << v.driftAmount << ' ' << (int)v.consonants << ' ' << v.seed << ' ';
         if (v.noteMask.empty()) o << '-';
         else for (uint8_t m : v.noteMask) o << (m ? '1' : '0');
+        o << '\n';
+    }
+    // Each note's own interval (only when any): an older reader skips the record.
+    for (size_t j = 0; j < d.voices.size(); ++j) {
+        const auto& g = d.voices[j].noteDegrees;
+        if (std::all_of(g.begin(), g.end(), [](int x) { return x == kVoiceDegrees; })) continue;
+        o << "voicenotes " << j << ' ' << g.size();
+        for (int x : g) o << ' ' << x;
         o << '\n';
     }
     // Muted consonants (only when any): an older reader skips the record.
@@ -631,6 +657,12 @@ bool deserialize(const std::string& text, Document& out)
             v.enabled = en != 0; v.diatonic = dia != 0; v.consonants = cons != 0;
             if (mask != "-") for (char c : mask) v.noteMask.push_back(c == '1' ? 1 : 0);
             d.voices.push_back(std::move(v));
+        } else if (tag == "voicenotes") {
+            size_t j = 0, cnt = 0;
+            in >> j >> cnt;
+            std::vector<int> g(cnt, 0);
+            for (size_t k = 0; k < cnt; ++k) in >> g[k];
+            if (j < d.voices.size()) d.voices[j].noteDegrees = std::move(g);
         } else {
             std::string rest;
             std::getline(in, rest); // unknown record from a newer version: skip

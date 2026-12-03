@@ -25,6 +25,8 @@ bool sameVoiceSettings(HarmonyVoice a, HarmonyVoice b)
 {
     a.noteMask.clear();
     b.noteMask.clear();
+    a.noteDegrees.clear();
+    b.noteDegrees.clear();
     Document x, y;
     x.voices = {a};
     y.voices = {b};
@@ -40,6 +42,7 @@ bool sameVoices(const std::vector<HarmonyVoice>& a, const std::vector<HarmonyVoi
 }
 
 uint8_t maskAt(const std::vector<uint8_t>& m, size_t i) { return m.empty() ? 1 : (i < m.size() ? m[i] : 1); }
+int degreesOf(const std::vector<int>& g, size_t i) { return i < g.size() ? g[i] : kVoiceDegrees; }
 
 void compactMask(std::vector<uint8_t>& m)
 {
@@ -112,6 +115,7 @@ bool buildTrackView(const std::vector<TrackPiece>& pieces, int primary, TrackVie
     std::vector<float> draw((size_t)total, std::numeric_limits<float>::quiet_NaN());
     // Masks per voice of the view (the primary piece's voices), built note by note.
     std::vector<std::vector<uint8_t>> masks(doc.voices.size());
+    std::vector<std::vector<int>> degrees(doc.voices.size()); // each note's own interval (kVoiceDegrees: the voice's)
 
     for (size_t k = 0; k < np; ++k) {
         const Analysis& a = *pieces[k].eff;
@@ -154,6 +158,8 @@ bool buildTrackView(const std::vector<TrackPiece>& pieces, int primary, TrackVie
             doc.edits.notes.push_back(pd.edits.notes[(size_t)j]);
             for (size_t vv = 0; vv < masks.size(); ++vv)
                 masks[vv].push_back(vv < pd.voices.size() ? maskAt(pd.voices[vv].noteMask, (size_t)j) : 1);
+            for (size_t vv = 0; vv < degrees.size(); ++vv)
+                degrees[vv].push_back(vv < pd.voices.size() ? degreesOf(pd.voices[vv].noteDegrees, (size_t)j) : kVoiceDegrees);
         }
         const std::vector<float> pdraw = drawnDense(pd.edits, (int)a.frames.size());
         for (int f = m.frameBegin; f < m.frameEnd; ++f) draw[(size_t)f] = pdraw[(size_t)(f - off)];
@@ -163,6 +169,8 @@ bool buildTrackView(const std::vector<TrackPiece>& pieces, int primary, TrackVie
     for (size_t vv = 0; vv < masks.size(); ++vv) {
         compactMask(masks[vv]);
         doc.voices[vv].noteMask = masks[vv];
+        if (std::all_of(degrees[vv].begin(), degrees[vv].end(), [](int x) { return x == kVoiceDegrees; })) degrees[vv].clear();
+        doc.voices[vv].noteDegrees = degrees[vv];
     }
 
     out.analysis = view;
@@ -241,15 +249,29 @@ std::vector<Document> splitTrackView(const TrackView& view, const Document& edit
             compactMask(nm);
             return nm;
         };
+        // Each note's own interval follows its note the same way (0: the voice's own).
+        auto newDegrees = [&](const std::vector<int>& old, const std::vector<int>& viewDegrees) {
+            std::vector<int> nd;
+            for (int j = 0; j < first; ++j) nd.push_back(degreesOf(old, (size_t)j));
+            for (size_t i : midIdx) nd.push_back(degreesOf(viewDegrees, i));
+            for (int j = after; j < (int)orig.size(); ++j) nd.push_back(degreesOf(old, (size_t)j));
+            if (std::all_of(nd.begin(), nd.end(), [](int x) { return x == kVoiceDegrees; })) nd.clear();
+            return nd;
+        };
         if (voicesChanged) {
             std::vector<HarmonyVoice> voices = edited.voices;
-            for (size_t vv = 0; vv < voices.size(); ++vv)
+            for (size_t vv = 0; vv < voices.size(); ++vv) {
                 voices[vv].noteMask = newMask(vv < d.voices.size() ? d.voices[vv].noteMask : std::vector<uint8_t>{},
                                               edited.voices[vv].noteMask);
+                voices[vv].noteDegrees = newDegrees(vv < d.voices.size() ? d.voices[vv].noteDegrees : std::vector<int>{},
+                                                    edited.voices[vv].noteDegrees);
+            }
             d.voices = std::move(voices);
         } else {
-            for (size_t vv = 0; vv < d.voices.size() && vv < edited.voices.size(); ++vv)
+            for (size_t vv = 0; vv < d.voices.size() && vv < edited.voices.size(); ++vv) {
                 d.voices[vv].noteMask = newMask(d.voices[vv].noteMask, edited.voices[vv].noteMask);
+                d.voices[vv].noteDegrees = newDegrees(d.voices[vv].noteDegrees, edited.voices[vv].noteDegrees);
+            }
         }
         d.edits.notes = std::move(notes);
 

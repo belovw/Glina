@@ -658,7 +658,10 @@ private:
                 snap = serialize(s.document());
                 const NoteEdit e0 = s.document().edits.notes[(size_t)i];
                 const float edge = std::min(7.f, r.getWidth() * 0.25f);
-                const juce::Point<float> from(r.getRight() - edge - 4.f, r.getCentreY());
+                // Wide notes: the roof's area (top of the right strip). Narrow notes have none: the middle.
+                const juce::Point<float> from = r.getWidth() >= 40
+                    ? juce::Point<float>(r.getRight() - 2.f, r.getY() + 0.15f * r.getHeight())
+                    : juce::Point<float>(r.getRight() - edge - 4.f, r.getCentreY());
                 ed.dragForTest(from, from + juce::Point<float>(0.f, (float)hh));
                 const NoteEdit e1 = s.document().edits.notes[(size_t)i];
                 const double box = (ed.noteRectForTest(i).getCentreY() - r.getCentreY()) / hh;
@@ -686,9 +689,10 @@ private:
                     undoIfChanged(snap);
                     snap = serialize(s.document());
                     const double e0 = times()[(size_t)i].outEnd;
-                    ed.dragForTest(corner, corner + juce::Point<float>(20.f, 0.f));
+                    const juce::Point<float> strip(r.getRight() - 2.f, r.getY() + 0.6f * r.getHeight());
+                    ed.dragForTest(strip, strip + juce::Point<float>(20.f, 0.f));
                     const double de = times()[(size_t)i].outEnd - e0;
-                    check(de > 0.5 * 20 * px, zoomed ? "top corner sideways stretches (normal zoom)" : "top corner sideways stretches (short notes)");
+                    check(de > 0.5 * 20 * px, zoomed ? "edge strip below the corner stretches sideways (normal zoom)" : "edge strip below the corner stretches sideways (short notes)");
                     undoIfChanged(snap);
                 }
 
@@ -699,7 +703,7 @@ private:
                     snap = serialize(s.document());
                     ed.setSelection({i, i + 1});
                     const float edge2 = std::min(7.f, r2.getWidth() * 0.25f);
-                    const juce::Point<float> f2(r2.getRight() - edge2 - 4.f, r2.getCentreY());
+                    const juce::Point<float> f2(r2.getRight() - 2.f, r2.getY() + 0.15f * r2.getHeight());
                     ed.dragForTest(f2, f2 + juce::Point<float>(0.f, (float)hh));
                     const NoteEdit& a0 = s.document().edits.notes[(size_t)i];
                     const NoteEdit& a1 = s.document().edits.notes[(size_t)i + 1];

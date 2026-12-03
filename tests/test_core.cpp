@@ -278,6 +278,17 @@ static void testDocumentIO(const Analysis& a)
     CHECK(deserialize(serialize(d), r), "parse failed");
     CHECK(serialize(r) == serialize(d), "round trip differs");
     CHECK(!deserialize("garbage", r), "garbage accepted");
+    // Each note's own interval survives a save, and a note without one takes the voice's.
+    {
+        Document own = d;
+        own.voices[0].noteDegrees.assign(a.notes.size(), kVoiceDegrees);
+        if (a.notes.size() > 1) own.voices[0].noteDegrees[1] = 4;
+        Document back;
+        CHECK(deserialize(serialize(own), back) && back.voices.size() == 1 && back.voices[0].noteDegrees.size() == a.notes.size()
+              && back.voices[0].noteDegrees[1] == 4 && back.voices[0].noteDegrees[0] == kVoiceDegrees,
+              "a note's own interval lost on save");
+        CHECK(serialize(d).find("voicenotes") == std::string::npos, "own intervals written when there are none");
+    }
     CHECK(r.keyMode == 2 && std::abs(r.snapAmount - 0.6) < 1e-9, "scale mode lost");
     Document plain; // default mode and snap: no new record, same bytes as before
     CHECK(serialize(plain).find("\nmode ") == std::string::npos, "default mode written");

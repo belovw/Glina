@@ -26,7 +26,20 @@ struct HarmonyVoice {
     bool consonants = false;     // also sing s / sh / t and breaths (usually off)
     uint32_t seed = 1;
     std::vector<uint8_t> noteMask; // per note: 1 = sing it; empty = every note
+    std::vector<int> noteDegrees;  // per note: its own interval (0 = prima); kVoiceDegrees: the voice's; empty = all voice's
 };
+
+// Marks a note that takes the voice's `degrees` (not a note's own interval).
+inline constexpr int kVoiceDegrees = -1000;
+// A full double: the same pitch as the lead, not moved to the scale (a prima still follows the scale).
+inline constexpr int kUnisonDegrees = -1001;
+
+// The interval (scale steps) of note `i`: its own, or the voice's.
+inline int degreesAt(const HarmonyVoice& v, size_t i)
+{
+    const int own = i < v.noteDegrees.size() ? v.noteDegrees[i] : kVoiceDegrees;
+    return own != kVoiceDegrees ? own : v.degrees;
+}
 
 // Short human-readable interval name ("3 выше", "+5 пт").
 std::string harmonyIntervalName(const HarmonyVoice& v);

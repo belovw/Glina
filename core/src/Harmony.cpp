@@ -46,7 +46,8 @@ std::string harmonyIntervalName(const HarmonyVoice& v)
         std::snprintf(b, sizeof b, "%+.0f пт", v.semitones);
         return b;
     }
-    static const char* names[] = {"унисон", "секунда", "терция", "кварта", "квинта", "секста", "септима", "октава"};
+    static const char* names[] = {"прима", "секунда", "терция", "кварта", "квинта", "секста", "септима", "октава"};
+    if (v.degrees == kUnisonDegrees) return "унисон (дабл)";
     const int d = std::abs(v.degrees);
     const std::string nm = d <= 7 ? names[d] : std::to_string(d + 1) + "-я";
     if (d == 0) return nm;
@@ -63,8 +64,10 @@ static double harmonyPitch(const Analysis& a, const EditSet& lead, const Key& ke
     const double m = leadPitch(a, lead, i);
     double target;
     if (v.diatonic) {
+        const int deg = degreesAt(v, i);
         const double snapped = nearestTarget(m, key, true);
-        target = scaleStep(m, key, v.degrees) + (m - snapped); // keep the lead's intonation
+        target = deg == kUnisonDegrees ? m // the double sings exactly what the lead sings
+                                       : scaleStep(m, key, deg) + (m - snapped); // keep the lead's intonation
     } else {
         target = m + v.semitones;
     }

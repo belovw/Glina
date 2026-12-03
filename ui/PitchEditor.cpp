@@ -2132,18 +2132,19 @@ public:
 // Harmony voices
 class PitchEditor::Harmonies final : public juce::Component {
 public:
-    static constexpr int kHeader = 30, kRow = 30, kMaxVoices = 4;
+    static constexpr int kHeader = 30, kRow = 30, kMaxVoices = 10;
 
     struct Row {
         juce::ToggleButton on;
         juce::ComboBox interval;
         EditSlider formant, gain, pan, delay, detune;
-        juce::TextButton all, addNotes, delNotes, sel, remove, more;
+        juce::TextButton all, addNotes, delNotes, remove, more;
+        int pendingDeg = 2; // the interval in the list: what "Добавить ноты" gives the selected notes
         // The controls that move into the voice window (opened by "...") while it is open.
         std::vector<juce::Component*> movable()
         {
             return {&interval, &formant.label, &formant.slider, &gain.label, &gain.slider, &pan.label, &pan.slider,
-                    &delay.label, &delay.slider, &detune.label, &detune.slider, &all, &addNotes, &delNotes, &sel};
+                    &delay.label, &delay.slider, &detune.label, &detune.slider, &all, &addNotes, &delNotes};
         }
     };
     // The lead (original) row: on/off, level and pan only; no interval or humanising.
@@ -2185,14 +2186,16 @@ public:
         add.onClick = [this] {
             ed.edit([](Document& d) {
                 if (d.voices.size() >= (size_t)kMaxVoices) return;
-                static const int deg[] = {2, -2, 4, -3};
-                static const double pan[] = {-0.45, 0.45, -0.75, 0.75};
+                // The first four are a third and a fifth around the lead; the rest are doubles (prima).
+                static const int deg[] = {2, -2, 4, -3, kUnisonDegrees, kUnisonDegrees, kUnisonDegrees, kUnisonDegrees,
+                                          kUnisonDegrees, kUnisonDegrees};
+                static const double pan[] = {-0.45, 0.45, -0.75, 0.75, -0.2, 0.2, -0.5, 0.5, -0.9, 0.9};
                 HarmonyVoice v;
                 const size_t j = d.voices.size();
                 v.degrees = deg[j];
                 v.pan = pan[j];
                 v.seed = (uint32_t)(j + 1) * 7919u;
-                v.formantShift = deg[j] > 0 ? 0.3 : -0.4;
+                v.formantShift = deg[j] > 0 ? 0.3 : deg[j] < 0 && deg[j] != kUnisonDegrees ? -0.4 : 0.0;
                 d.voices.push_back(v);
             });
         };
@@ -2258,6 +2261,9 @@ public:
             };
             addAndMakeVisible(r.on);
             static const int degs[] = {7, 5, 4, 3, 2, -2, -3, -4, -5, -7};
+            r.interval.addItem(T("унисон (дабл)"), 98); // exactly the lead's pitch
+            r.interval.addItem(T("как у голоса"), 99); // the note takes the voice's interval
+            r.interval.addItem(T("прима"), 100);
             for (int k = 0; k < 10; ++k) {
                 HarmonyVoice hv;
                 hv.degrees = degs[k];
@@ -2265,8 +2271,9 @@ public:
             }
             quiet(r.interval);
             r.interval.onChange = [this, j, &r] {
-                const int deg = r.interval.getSelectedId() - 100;
-                ed.edit([j, deg](Document& d) { if (j < (int)d.voices.size()) d.voices[(size_t)j].degrees = deg; });
+                // Only remembered here: "Добавить ноты" gives the selected notes this interval.
+                const int id = r.interval.getSelectedId();
+                r.pendingDeg = id == 98 ? kUnisonDegrees : id == 99 ? kVoiceDegrees : id - 100;
             };
             addAndMakeVisible(r.interval);
             setupSlider(r, r.formant, j, "Форм.", -6, 6, 0.1, "", [](HarmonyVoice& v, double x) { v.formantShift = x; });
@@ -2285,21 +2292,41 @@ public:
                 b.onClick = std::move(fn);
                 addAndMakeVisible(b);
             };
-            button(r.all, "Все ноты", [this, j] {
-                ed.edit([j](Document& d) { if (j < (int)d.voices.size()) d.voices[(size_t)j].noteMask.clear(); });
+            button(r.all, "Все", [this, j] {
+                // "Все" pressed: every note sings. Un-pressed: the set starts from the selected notes.
+                const Document* d = ed.doc();
+                if (d == nullptr || j >= (int)d->voices.size()) return;
+                if (d->voices[(size_t)j].noteMask.empty()) {
+                    if (ed.eff_ == nullptr || ed.selection_.empty()) return;
+                    const size_t n = ed.eff_->notes.size();
+                    ed.edit([this, j, n](Document& dd) {
+                        if (j >= (int)dd.voices.size()) return;
+                        auto& m = dd.voices[(size_t)j].noteMask;
+                        m.assign(n, 0);
+                        for (int k : ed.selection_) if (k < (int)n) m[(size_t)k] = 1;
+                    });
+                } else {
+                    ed.edit([j](Document& dd) { if (j < (int)dd.voices.size()) dd.voices[(size_t)j].noteMask.clear(); });
+                }
             });
             button(r.addNotes, "Добавить ноты", [this, j] {
-                if (ed.eff_ == nullptr || ed.selection_.empty()) return;
+                if (ed.eff_ == nullptr || ed.selection_.empty() || j >= (int)rows.size()) return;
                 const size_t n = ed.eff_->notes.size();
-                ed.edit([this, j, n](Document& d) {
+                const int deg = rows[(size_t)j]->pendingDeg; // the interval now in the list
+                ed.edit([this, j, n, deg](Document& d) {
                     if (j >= (int)d.voices.size()) return;
-                    auto& m = d.voices[(size_t)j].noteMask;
-                    if (m.empty()) return; // every note already sings
-                    m.resize(n, 0);
-                    for (int k : ed.selection_) if (k < (int)n) m[(size_t)k] = 1;
+                    auto& v = d.voices[(size_t)j];
+                    if (v.noteMask.empty()) return; // every note already sings: nothing to add to
+                    v.noteMask.resize(n, 0);
+                    for (int k : ed.selection_) if (k < (int)n) v.noteMask[(size_t)k] = 1;
+                    // The selected notes take the interval now in the list (so changing it updates them).
+                    v.noteDegrees.resize(n, kVoiceDegrees);
+                    for (int k : ed.selection_) if (k < (int)n) v.noteDegrees[(size_t)k] = deg;
+                    if (std::all_of(v.noteDegrees.begin(), v.noteDegrees.end(), [](int x) { return x == kVoiceDegrees; }))
+                        v.noteDegrees.clear();
                 });
             });
-            button(r.delNotes, "Удалить выделенные ноты", [this, j] {
+            button(r.delNotes, "Удалить ноты", [this, j] {
                 if (ed.eff_ == nullptr || ed.selection_.empty()) return;
                 const size_t n = ed.eff_->notes.size();
                 ed.edit([this, j, n](Document& d) {
@@ -2310,17 +2337,6 @@ public:
                     for (int k : ed.selection_) if (k < (int)n) m[(size_t)k] = 0;
                 });
             });
-            button(r.sel, "Только выдел.", [this, j] {
-                if (ed.eff_ == nullptr || ed.selection_.empty()) return;
-                const size_t n = ed.eff_->notes.size();
-                ed.edit([this, j, n](Document& d) {
-                    if (j >= (int)d.voices.size()) return;
-                    auto& m = d.voices[(size_t)j].noteMask;
-                    m.assign(n, 0);
-                    for (int k : ed.selection_) if (k < (int)n) m[(size_t)k] = 1;
-                });
-            });
-            button(r.more, "...", [this, j] { openVoiceWindow(j); });
             button(r.remove, "✕", [this, j] {
                 // Deferred: removing the voice destroys this very button.
                 juce::Component::SafePointer<Harmonies> safe(this);
@@ -2339,7 +2355,11 @@ public:
     {
         Document* d = ed.doc();
         const int n = d != nullptr ? (int)d->voices.size() : 0;
-        if (n != (int)rows.size()) buildRows(n);
+        if (n != (int)rows.size()) {
+            buildRows(n);
+            if (d != nullptr)
+                for (int j = 0; j < n; ++j) rows[(size_t)j]->pendingDeg = d->voices[(size_t)j].degrees;
+        }
         add.setEnabled(d != nullptr && n < kMaxVoices);
         if (d != nullptr) {
             lead.on.setToggleState(d->leadEnabled, juce::dontSendNotification);
@@ -2356,7 +2376,8 @@ public:
             const HarmonyVoice& v = d->voices[(size_t)j];
             Row& r = *rows[(size_t)j];
             r.on.setToggleState(v.enabled, juce::dontSendNotification);
-            r.interval.setSelectedId(100 + v.degrees, juce::dontSendNotification);
+            r.interval.setSelectedId(r.pendingDeg == kUnisonDegrees ? 98 : r.pendingDeg == kVoiceDegrees ? 99 : 100 + r.pendingDeg,
+                                     juce::dontSendNotification);
             auto set = [](EditSlider& s, double x) {
                 if (s.dragging) return;
                 s.updating = true;
@@ -2368,9 +2389,13 @@ public:
             set(r.pan, v.pan * 100);
             set(r.delay, v.delayMs);
             set(r.detune, v.detuneCents);
-            r.all.setToggleState(v.noteMask.empty(), juce::dontSendNotification);
-            r.all.setColour(juce::TextButton::buttonColourId, v.noteMask.empty() ? col::buttonOn : col::button);
-            r.sel.setColour(juce::TextButton::buttonColourId, !v.noteMask.empty() ? col::buttonOn : col::button);
+            const bool everyNote = v.noteMask.empty();
+            r.all.setToggleState(everyNote, juce::dontSendNotification);
+            r.all.setColour(juce::TextButton::buttonColourId, everyNote ? col::buttonOn : col::button);
+            // Adding and removing only mean something for a set of its own.
+            r.addNotes.setVisible(!everyNote);
+            r.delNotes.setVisible(!everyNote);
+            resized(); // the row's buttons depend on this
         }
     }
 
@@ -2410,25 +2435,25 @@ public:
             Row& row = *rows[(size_t)j];
             auto line = r.removeFromTop(kRow).reduced(0, 3);
             row.on.setBounds(line.removeFromLeft(44));
-            if (j == windowRow_) { // the controls are in the voice window: only the end of the row here
-                row.more.setBounds(line.removeFromRight(30));
-                row.remove.setBounds(line.removeFromRight(30));
-                continue;
-            }
-            row.interval.setBounds(line.removeFromLeft(140));
-            line.removeFromLeft(6);
-            const int sw = juce::jlimit(70, 150, (line.getWidth() - 260) / 5 - 50);
-            for (auto* s : {&row.gain, &row.pan, &row.delay, &row.formant, &row.detune}) {
-                s->label.setBounds(line.removeFromLeft(54));
-                s->slider.setBounds(line.removeFromLeft(sw + 50));
-            }
-            line.removeFromLeft(6);
+            // The end of the row always shows "..." and the delete-voice cross, then the note buttons.
             row.more.setBounds(line.removeFromRight(30));
             row.remove.setBounds(line.removeFromRight(30));
-            row.sel.setBounds(line.removeFromRight(104).reduced(2, 0));
-            row.delNotes.setBounds(line.removeFromRight(150).reduced(2, 0));
-            row.addNotes.setBounds(line.removeFromRight(110).reduced(2, 0));
-            row.all.setBounds(line.removeFromRight(80).reduced(2, 0));
+            if (j == windowRow_) continue; // the other controls are in the voice window
+            const bool everyNote = row.all.getToggleState();
+            if (!everyNote) {
+                row.delNotes.setBounds(line.removeFromRight(96).reduced(2, 0));
+                row.addNotes.setBounds(line.removeFromRight(96).reduced(2, 0));
+            }
+            row.all.setBounds(line.removeFromRight(64).reduced(2, 0));
+            // The faders share what is left, so the buttons always fit.
+            row.interval.setBounds(line.removeFromLeft(130));
+            line.removeFromLeft(4);
+            const int per = juce::jmax(0, line.getWidth() / 5);
+            for (auto* s : {&row.gain, &row.pan, &row.delay, &row.formant, &row.detune}) {
+                auto cell = line.removeFromLeft(per);
+                s->label.setBounds(cell.removeFromLeft(juce::jmin(44, cell.getWidth() / 2)));
+                s->slider.setBounds(cell.reduced(0, 2));
+            }
         }
     }
 
@@ -2454,7 +2479,7 @@ public:
             auto line = r.removeFromTop(28);
             row.interval.setBounds(line.removeFromLeft(170));
             line.removeFromLeft(8);
-            for (auto [b, w] : {std::pair{&row.all, 90}, {&row.addNotes, 120}, {&row.delNotes, 170}, {&row.sel, 120}}) {
+            for (auto [b, w] : {std::pair{&row.all, 90}, {&row.addNotes, 120}, {&row.delNotes, 130}}) {
                 b->setBounds(line.removeFromLeft(w).reduced(2, 2));
             }
             r.removeFromTop(8);
